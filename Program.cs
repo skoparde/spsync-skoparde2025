@@ -29,6 +29,7 @@ var host = new HostBuilder()
         });
 
         // Add custom services
+        services.AddScoped<IConfigurationService, ConfigurationService>();
         services.AddScoped<ISharePointService, SharePointService>();
         services.AddScoped<IBlobStorageService, BlobStorageService>();
         services.AddScoped<ISyncProgressRepository, BlobSyncProgressRepository>();

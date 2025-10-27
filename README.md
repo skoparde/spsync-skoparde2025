@@ -1,21 +1,23 @@
 # SharePoint to Azure Blob Storage Sync Function
 
-This Azure Functions project automatically syncs documents from a SharePoint library to Azure Blob Storage on a scheduled timer (every hour).
+This Azure Functions project automatically syncs documents from multiple SharePoint libraries across multiple sites to Azure Blob Storage on a scheduled timer (every hour).
 
 ## Features
 
+- **Multi-Site Support**: Sync documents from multiple SharePoint sites and drives simultaneously
 - **Timer Trigger**: Runs every hour using CRON expression `0 0 * * * *`
-- **SharePoint Integration**: Uses Microsoft Graph API to retrieve documents from a SharePoint library
+- **SharePoint Integration**: Uses Microsoft Graph API to retrieve documents from SharePoint libraries
 - **Blob Storage Upload**: Uploads documents to Azure Blob Storage with metadata
 - **Metadata Tracking**: Stores document metadata including creation info, modification details, and sync timestamp
-- **Error Handling**: Comprehensive logging and error management
+- **Error Handling**: Comprehensive logging and error management with per-site isolation
 - **Duplicate Prevention**: Checks if documents already exist before uploading
 - **Restartability**: Automatically recovers from network failures and throttling with:
   - Exponential backoff retry policy
   - Circuit breaker pattern for service resilience
-  - Sync progress checkpointing
+  - Sync progress checkpointing (per site/drive)
   - Automatic resume from failure point
   - Up to 5 retries per operation with configurable delays
+- **Aggregate Reporting**: Tracks success/failure counts across all configured sites
 
 ## Prerequisites
 
@@ -61,17 +63,31 @@ Create the following Azure resources:
 
 ### 4. Project Configuration
 
-Update `local.settings.json` with your values:
+Update `local.settings.json` with your values. You can configure sites using either JSON format or pipe-separated format:
+
+**Option A: JSON Format (Recommended)**
 
 ```json
 {
   "Values": {
     "AzureWebJobsStorage": "DefaultEndpointsProtocol=https;AccountName=<storage-account>;AccountKey=<key>;EndpointSuffix=core.windows.net",
-    "SHAREPOINT_SITE_ID": "<your-site-id>",
-    "SHAREPOINT_DRIVE_ID": "<your-drive-id>"
+    "SHAREPOINT_SITES_CONFIG": "[{\"SiteId\":\"<site-id-1>\",\"DriveId\":\"<drive-id-1>\",\"BlobContainerName\":\"documents\"},{\"SiteId\":\"<site-id-2>\",\"DriveId\":\"<drive-id-2>\",\"BlobContainerName\":\"documents\"}]"
   }
 }
 ```
+
+**Option B: Pipe-Separated Format**
+
+```json
+{
+  "Values": {
+    "AzureWebJobsStorage": "DefaultEndpointsProtocol=https;AccountName=<storage-account>;AccountKey=<key>;EndpointSuffix=core.windows.net",
+    "SHAREPOINT_SITES": "site-id-1|drive-id-1|documents;site-id-2|drive-id-2|documents"
+  }
+}
+```
+
+Format: `SiteId|DriveId|ContainerName` separated by semicolons. Container name is optional (defaults to "documents").
 
 ### 5. Local Development
 
@@ -108,8 +124,10 @@ Set these in your Function App Application Settings:
 | Variable | Description | Example |
 |----------|-------------|---------|
 | `AzureWebJobsStorage` | Storage connection string | `DefaultEndpointsProtocol=https;...` |
-| `SHAREPOINT_SITE_ID` | SharePoint site ID | `contoso.sharepoint.com,12345,abcde` |
-| `SHAREPOINT_DRIVE_ID` | Document library drive ID | `b12345abcde` |
+| `SHAREPOINT_SITES_CONFIG` | JSON array of site configurations (Recommended) | `[{"SiteId":"...", "DriveId":"...", "BlobContainerName":"documents"}]` |
+| `SHAREPOINT_SITES` | Pipe-separated site configurations (Alternative) | `siteId1\|driveId1\|container1;siteId2\|driveId2\|container2` |
+
+**Note**: Use either `SHAREPOINT_SITES_CONFIG` (JSON) or `SHAREPOINT_SITES` (pipe-separated), not both.
 
 ### Timer Schedule
 
@@ -131,24 +149,33 @@ Common examples:
 
 ### Services
 
-1. **ISharePointService / SharePointService**
+1. **IConfigurationService / ConfigurationService**
+   - Loads site configurations from environment variables
+   - Supports JSON and pipe-separated configuration formats
+   - Validates configurations and provides multi-site list
+
+2. **ISharePointService / SharePointService**
    - Retrieves documents from SharePoint using Microsoft Graph API
    - Downloads document content
    - Extracts metadata
 
-2. **IBlobStorageService / BlobStorageService**
+3. **IBlobStorageService / BlobStorageService**
    - Uploads documents to Azure Blob Storage
    - Sets blob metadata
    - Checks for existing documents
 
-3. **IDocumentSyncService / DocumentSyncService**
-   - Orchestrates the sync process
+4. **IDocumentSyncService / DocumentSyncService**
+   - Orchestrates the sync process for a specific site
    - Handles document processing loop
    - Tracks upload/skip/failure statistics
+   - Supports per-site configuration
 
-4. **TimerTriggerFunction**
+5. **TimerTriggerFunction**
    - Azure Function timer trigger
    - Initiates document sync on schedule
+   - Iterates through all configured sites
+   - Isolates per-site failures to prevent blocking other sites
+   - Aggregates and reports results across all sites
 
 ## NuGet Dependencies
 
@@ -189,18 +216,30 @@ For each synced document, the following metadata is stored in Azure Blob Storage
 
 ## Troubleshooting
 
+### Configuration Errors
+- Ensure `SHAREPOINT_SITES_CONFIG` or `SHAREPOINT_SITES` is set (but not both)
+- Validate JSON format in `SHAREPOINT_SITES_CONFIG` if using JSON format
+- Check that SiteId and DriveId are not empty strings
+
 ### Authentication Issues
 - Ensure your Entra ID app has proper permissions granted
 - Verify DefaultAzureCredential is working (use `az login` for local testing)
+- Permissions must be granted for all configured sites
 
 ### SharePoint Not Found
-- Verify Site ID and Drive ID are correct
-- Ensure the user/app has read access to the library
+- Verify Site ID and Drive ID are correct for each configured site
+- Ensure the user/app has read access to each library
+- Check that drive IDs are still valid if sites were renamed
 
 ### Blob Upload Fails
 - Check blob storage connection string
-- Ensure storage account has a `documents` container
+- Ensure storage account has the configured blob containers
 - Verify storage account access policies
+
+### Multi-Site Sync Issues
+- **One site failing blocks others**: No - the function isolates failures per site. Other sites continue syncing.
+- **Progress not saving**: Check that progress blobs are being written to `sync-progress/{siteId}/{driveId}/progress.json`
+- **Need to resync a specific site**: Delete the progress blob for that site, next trigger will start fresh
 
 ## Restartability & Error Recovery
 
@@ -234,12 +273,23 @@ For detailed information, see [RESTART_IMPLEMENTATION.md](RESTART_IMPLEMENTATION
 3. **Persistent Error**: Logged and tracked, sync paused for that document
 4. **Function Timeout**: Progress saved, next trigger resumes from checkpoint
 5. **Service Outage**: Circuit breaker opens to prevent wasted retries
+6. **Site-Specific Failure**: Other sites continue syncing, failed site logs error
 
 Next timer trigger will:
-- Detect incomplete sync from previous attempt
-- Resume processing remaining documents
+- Detect incomplete syncs from previous attempts (per site)
+- Resume processing remaining documents for each site
 - Skip already-processed documents
 - Continue until completion or next failure
+- Independent recovery for each site (failure in one site doesn't block others)
+
+### Multi-Site Progress Tracking
+
+Each site/drive combination has independent progress tracking:
+- Progress blob location: `sync-progress/{siteId}/{driveId}/progress.json`
+- Sites are synced sequentially in a single function execution
+- Each site tracks: documents processed, uploaded, skipped, failed
+- If one site fails, others are unaffected (failure is isolated)
+- Failed documents are logged per site with error details
 
 ## Support
 

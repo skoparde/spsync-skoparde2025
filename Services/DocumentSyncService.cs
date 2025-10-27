@@ -15,10 +15,6 @@ namespace SPSyncFunction
         private readonly ISyncProgressRepository _progressRepository;
         private readonly ILogger<DocumentSyncService> _logger;
 
-        // Configuration - update these with your actual values or use environment variables
-        private readonly string _sharePointSiteId;
-        private readonly string _sharePointDriveId;
-
         public DocumentSyncService(
             ISharePointService sharePointService,
             IBlobStorageService blobStorageService,
@@ -29,28 +25,22 @@ namespace SPSyncFunction
             _blobStorageService = blobStorageService;
             _progressRepository = progressRepository;
             _logger = logger;
-
-            // Read from environment variables
-            _sharePointSiteId = Environment.GetEnvironmentVariable("SHAREPOINT_SITE_ID")
-                ?? throw new InvalidOperationException("SHAREPOINT_SITE_ID environment variable is required");
-            _sharePointDriveId = Environment.GetEnvironmentVariable("SHAREPOINT_DRIVE_ID")
-                ?? throw new InvalidOperationException("SHAREPOINT_DRIVE_ID environment variable is required");
         }
 
         /// <summary>
-        /// Main sync method that pulls documents from SharePoint and uploads to blob storage
+        /// Main sync method that pulls documents from SharePoint and uploads to blob storage for a specific site
         /// Supports restartability with checkpointing
         /// </summary>
-        public async Task SyncSharePointDocumentsAsync()
+        public async Task SyncSharePointDocumentsAsync(SiteConfiguration siteConfig)
         {
             SyncProgress progress = null;
 
             try
             {
-                _logger.LogInformation("Starting SharePoint document sync...");
+                _logger.LogInformation($"Starting SharePoint document sync for site {siteConfig.SiteId}, drive {siteConfig.DriveId}...");
 
                 // Check for and recover from previous failed sync
-                progress = await _progressRepository.GetLatestProgressAsync(_sharePointSiteId, _sharePointDriveId);
+                progress = await _progressRepository.GetLatestProgressAsync(siteConfig.SiteId, siteConfig.DriveId);
 
                 if (progress != null && !progress.IsExpired())
                 {
@@ -60,7 +50,7 @@ namespace SPSyncFunction
                         _logger.LogInformation($"Progress: {progress.ProcessedDocuments}/{progress.TotalDocuments} documents processed");
 
                         // Resume sync from checkpoint
-                        await ResumeSyncAsync(progress);
+                        await ResumeSyncAsync(progress, siteConfig);
                         return;
                     }
                 }
@@ -70,15 +60,15 @@ namespace SPSyncFunction
                 {
                     StartTime = DateTime.UtcNow,
                     Status = SyncStatus.InProgress,
-                    SharePointSiteId = _sharePointSiteId,
-                    SharePointDriveId = _sharePointDriveId,
+                    SharePointSiteId = siteConfig.SiteId,
+                    SharePointDriveId = siteConfig.DriveId,
                     RetryAttempt = 0
                 };
 
                 // Get all documents from SharePoint library
                 var documents = await _sharePointService.GetDocumentsFromLibraryAsync(
-                    _sharePointSiteId,
-                    _sharePointDriveId);
+                    siteConfig.SiteId,
+                    siteConfig.DriveId);
 
                 progress.TotalDocuments = documents.Count;
                 progress.LastUpdateTime = DateTime.UtcNow;
@@ -96,7 +86,7 @@ namespace SPSyncFunction
                 }
 
                 // Process each document
-                await ProcessDocumentsAsync(documents, progress);
+                await ProcessDocumentsAsync(documents, progress, siteConfig);
 
                 // Finalize sync
                 progress.Status = progress.FailedDocuments > 0 ? SyncStatus.PartiallyCompleted : SyncStatus.Completed;
@@ -124,7 +114,7 @@ namespace SPSyncFunction
         /// <summary>
         /// Resumes a sync operation from a checkpoint
         /// </summary>
-        private async Task ResumeSyncAsync(SyncProgress progress)
+        private async Task ResumeSyncAsync(SyncProgress progress, SiteConfiguration siteConfig)
         {
             try
             {
@@ -137,8 +127,8 @@ namespace SPSyncFunction
 
                 // Get all documents again (in case new ones were added)
                 var documents = await _sharePointService.GetDocumentsFromLibraryAsync(
-                    _sharePointSiteId,
-                    _sharePointDriveId);
+                    siteConfig.SiteId,
+                    siteConfig.DriveId);
 
                 // Filter to only unprocessed documents
                 var unprocessedDocs = documents
@@ -156,7 +146,7 @@ namespace SPSyncFunction
                 }
 
                 // Process remaining documents
-                await ProcessDocumentsAsync(unprocessedDocs, progress);
+                await ProcessDocumentsAsync(unprocessedDocs, progress, siteConfig);
 
                 // Finalize
                 progress.Status = progress.FailedDocuments > 0 ? SyncStatus.PartiallyCompleted : SyncStatus.Completed;
@@ -180,7 +170,7 @@ namespace SPSyncFunction
         /// <summary>
         /// Processes documents with progress tracking
         /// </summary>
-        private async Task ProcessDocumentsAsync(List<SharePointDocument> documents, SyncProgress progress)
+        private async Task ProcessDocumentsAsync(List<SharePointDocument> documents, SyncProgress progress, SiteConfiguration siteConfig)
         {
             foreach (var document in documents)
             {
@@ -202,7 +192,7 @@ namespace SPSyncFunction
 
                     // Download document from SharePoint
                     var documentStream = await _sharePointService.DownloadDocumentAsync(
-                        _sharePointDriveId,
+                        siteConfig.DriveId,
                         document.Id);
 
                     // Prepare metadata for blob

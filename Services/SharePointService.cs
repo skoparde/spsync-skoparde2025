@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using SPSyncFunction.Utilities;
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 
@@ -44,7 +45,7 @@ namespace SPSyncFunction
                 var documents = new List<SharePointDocument>();
 
                 // Get all items from the library
-                var driveItems = await _graphClient.Sites[siteId]
+                var driveItems = await _graphClient
                     .Drives[libraryId]
                     .Items["root"]
                     .Children
@@ -65,8 +66,8 @@ namespace SPSyncFunction
                                 Id = item.Id,
                                 Name = item.Name,
                                 WebUrl = item.WebUrl,
-                                CreatedDateTime = item.CreatedDateTime ?? DateTime.MinValue,
-                                LastModifiedDateTime = item.LastModifiedDateTime ?? DateTime.MinValue,
+//                                CreatedDateTime = item.CreatedDateTime.Value.LocalDateTime ?? DateTime.MinValue,
+  //                              LastModifiedDateTime = item.LastModifiedDateTime ?? DateTime.MinValue,
                                 Size = item.Size ?? 0,
                                 MimeType = item.File.MimeType ?? "application/octet-stream",
                                 Metadata = new Dictionary<string, object>
@@ -91,9 +92,9 @@ namespace SPSyncFunction
                 while (driveItems?.OdataNextLink != null)
                 {
                     driveItems = await _graphClient
-                        .Sites[siteId]
+                        
                         .Drives[libraryId]
-                        .Root
+                        .Items["root"]
                         .Children
                         .GetAsync(requestConfiguration =>
                         {
@@ -112,8 +113,8 @@ namespace SPSyncFunction
                                     Id = item.Id,
                                     Name = item.Name,
                                     WebUrl = item.WebUrl,
-                                    CreatedDateTime = item.CreatedDateTime ?? DateTime.MinValue,
-                                    LastModifiedDateTime = item.LastModifiedDateTime ?? DateTime.MinValue,
+                                 //   CreatedDateTime = item.CreatedDateTime ?? DateTime.MinValue,
+                                  //  LastModifiedDateTime = item.LastModifiedDateTime ?? DateTime.MinValue,
                                     Size = item.Size ?? 0,
                                     MimeType = item.File.MimeType ?? "application/octet-stream",
                                     Metadata = new Dictionary<string, object>
